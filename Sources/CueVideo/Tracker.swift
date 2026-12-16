@@ -206,8 +206,11 @@ final class AutoTracker: ObservableObject {
         ptz.onDriveTiming = { [weak self] id, t in self?.sessions[id]?.lastDrive = t }
     }
 
-    /// Cameras driven over VISCA, whose motion tracking works out from what it sent.
-    private func isVISCA(_ id: UUID) -> Bool { (cameras[id]?.proto ?? .canonXC) != .canonXC }
+    /// Cameras whose motion tracking works out from the speeds it sent, because it can't poll
+    /// where they point: VISCA and ONVIF (only Canon reports position fast enough). Their angle
+    /// of view comes from a zoom reading where the camera gives one; ONVIF cameras don't, so
+    /// tracking takes them as 40° wide, the view the ONVIF speed curve was measured against.
+    private func speedsOnly(_ id: UUID) -> Bool { (cameras[id]?.proto ?? .canonXC) != .canonXC }
 
     func isTracking(_ id: UUID) -> Bool { sessions[id] != nil }
 
@@ -524,7 +527,7 @@ final class AutoTracker: ObservableObject {
         let ta = now.addingTimeInterval(-latency + 0.05)
         let before = s.polls.filter { $0.at <= ta }
         var camRX = 0.0, camRY = 0.0
-        if isVISCA(s.camera) {
+        if speedsOnly(s.camera) {
             // From the speeds sent, averaged over the 0.3 s before the picture was taken. The
             // camera acknowledges a drive within a few hundredths of a second and is moving
             // about 0.1 s after it.
@@ -736,7 +739,7 @@ final class AutoTracker: ObservableObject {
     /// Stops a camera whose picture has stopped coming in, so it never drifts on old frames.
     private func tick() {
         let now = Date()
-        for id in sessions.keys { if isVISCA(id) { readZoom(id) } else { poll(id) } }
+        for id in sessions.keys { if speedsOnly(id) { readZoom(id) } else { poll(id) } }
         for (id, var s) in sessions where now.timeIntervalSince(s.lastFrame) > 0.6 && (s.sentPan != 0 || s.sentTilt != 0 || s.sentZoom != 0) {
             hold(&s)
             s.phase = .searching

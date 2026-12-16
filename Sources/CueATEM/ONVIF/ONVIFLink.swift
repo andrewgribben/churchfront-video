@@ -23,8 +23,28 @@ final class ONVIFLink: PTZLink, @unchecked Sendable {   // state is only touched
     /// A continuous move lasts this long unless renewed: if CueVideo stops talking to the
     /// camera mid-move (the Mac sleeps, the network drops), the camera stops by itself.
     static let deadMan: TimeInterval = 2
-    /// Until tracking on ONVIF is measured (#6): full speed taken as this many degrees a second.
-    static let fullSpeedDegrees = 60.0
+    /// How fast the camera turns at an ONVIF velocity v (0…1): about fullSpeedDegrees · v^speedCurve
+    /// degrees a second. Measured from the picture on two Tenveo PTZCameras (#6), as frame widths
+    /// a second at their preset 1 and given in degrees for the 40° view the tracker assumes
+    /// when a camera can't report its zoom:
+    ///
+    ///     v       0.05   0.1    0.2    0.3    0.4
+    ///     .173    0.08   0.16   0.40   0.80   1.18   frame widths a second
+    ///     .20     0.04   0.18   0.47   0.46   0.90
+    ///     curve   0.07   0.17   0.41   0.69   1.00   (3.24 · v^1.28)
+    ///
+    /// The cameras turn in steps (speed about doubles from one to the next, and where the steps
+    /// fall differs a little between the two), so any v gets within a step of the curve. Tilt
+    /// matches pan. Faster than 0.4 wasn't measured: the curve is carried on to full speed.
+    static let fullSpeedDegrees = 130.0
+    static let speedCurve = 1.28
+
+    /// The ONVIF velocity (-1…1) for a speed in degrees a second.
+    static func velocity(degrees d: Double) -> Double {
+        guard d != 0, d.isFinite else { return 0 }
+        let v = pow(min(1, abs(d) / fullSpeedDegrees), 1 / speedCurve)
+        return d < 0 ? -v : v
+    }
     /// For tests: how requests reach the camera (a pretend camera). Nil means the network.
     static var sessionConfiguration: (() -> URLSessionConfiguration)?
 
@@ -198,10 +218,9 @@ final class ONVIFLink: PTZLink, @unchecked Sendable {   // state is only touched
     }
 
     func driveRaw(pan: Int, tilt: Int) {
-        // Hundredths of a degree a second to -1…1 (see fullSpeedDegrees).
-        let full = Self.fullSpeedDegrees * 100
-        want.pan = min(1, max(-1, Double(pan) / full))
-        want.tilt = min(1, max(-1, Double(tilt) / full))
+        // Hundredths of a degree a second to -1…1, on the measured curve (see fullSpeedDegrees).
+        want.pan = Self.velocity(degrees: Double(pan) / 100)
+        want.tilt = Self.velocity(degrees: Double(tilt) / 100)
         pump()
     }
 

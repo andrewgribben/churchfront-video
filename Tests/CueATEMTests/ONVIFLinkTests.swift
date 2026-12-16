@@ -205,4 +205,32 @@ final class ONVIFLinkTests: XCTestCase {
         XCTAssertNotNil(why ?? nil)
         XCTAssertTrue(bodies("SetPreset").isEmpty)
     }
+
+    // MARK: Tracking speeds (#6)
+
+    /// Tracking asks for degrees a second; the link sends the velocity that the measured
+    /// curve says gives that speed, both ways, never past full speed.
+    func testTrackingSpeedsFollowTheMeasuredCurve() {
+        func degrees(_ v: Double) -> Double { ONVIFLink.fullSpeedDegrees * pow(v, ONVIFLink.speedCurve) }
+        for v in [0.05, 0.1, 0.2, 0.4, 1.0] {
+            XCTAssertEqual(ONVIFLink.velocity(degrees: degrees(v)), v, accuracy: 1e-9)
+            XCTAssertEqual(ONVIFLink.velocity(degrees: -degrees(v)), -v, accuracy: 1e-9)
+        }
+        // Measured on the Tenveo: velocity 0.1 turned about 0.17 of a 40° view a second.
+        XCTAssertEqual(ONVIFLink.velocity(degrees: 0.17 * 40), 0.1, accuracy: 0.01)
+        XCTAssertEqual(ONVIFLink.velocity(degrees: 0), 0)
+        XCTAssertEqual(ONVIFLink.velocity(degrees: 10_000), 1)
+        XCTAssertEqual(ONVIFLink.velocity(degrees: .infinity), 0)
+    }
+
+    func testTrackingDriveSendsTheCurvesVelocity() {
+        let (ptz, cam) = camera()
+        ptz.trackDriveRaw(pan: 680, tilt: 0, camera: cam.id)   // 6.8° a second
+        wait(1) { !self.bodies("ContinuousMove").isEmpty }
+        guard let move = bodies("ContinuousMove").first else { return XCTFail("no move was sent") }
+        let x = move.range(of: #"PanTilt x="[-0-9.]+"#, options: .regularExpression).map { String(move[$0].split(separator: "\"")[1]) }
+        XCTAssertEqual(Double(x ?? "") ?? -1, 0.1, accuracy: 0.01)
+        ptz.trackDriveRaw(pan: 0, tilt: 0, camera: cam.id)
+        wait(1) { !self.bodies("Stop").isEmpty }
+    }
 }
