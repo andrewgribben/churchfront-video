@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var booth: Booth
     @EnvironmentObject var atem: ATEMClient
     @EnvironmentObject var ptz: PTZController
+    @EnvironmentObject var store: ConfigStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,7 +15,8 @@ struct ContentView: View {
                 // Reachable before the switcher is found too: Setup is where its address goes.
                 EngineerView()
                     .overlay(alignment: .top) { VStack(spacing: 0) { LinkBanner(); ConfigBanner() } }
-            } else if booth.connectedOnce || atem.link == .online {
+            } else if booth.connectedOnce || atem.link == .online || (store.camerasOnly && !ptz.cameras.isEmpty) {
+                // With no switcher set up, cameras alone are enough to operate.
                 VolunteerView()
                     .overlay(alignment: .top) { VStack(spacing: 0) { LinkBanner(); ConfigBanner() } }
             } else {
