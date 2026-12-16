@@ -54,6 +54,30 @@ final class CameraStopTests: XCTestCase {
         XCTAssertEqual(a.zooms.last, true, "zoom wasn't stopped")
     }
 
+    // MARK: A VISCA over UDP camera that stops answering
+
+    /// UDP has no connection to lose: a camera that goes quiet (unplugged, or the link is
+    /// stuck) has to turn "Not answering" by itself, and back to "Answering" when it returns.
+    func testSilentUDPCameraStopsAnswering() throws {
+        PTZController.udpSilence = 1.2
+        defer { PTZController.udpSilence = 10 }
+        let a = try FakeVISCACamera()
+        a.answers = true
+        var cam = PTZCamera(); cam.host = "127.0.0.1"; cam.port = a.port; cam.proto = .sonyUDP
+        let ptz = PTZController(load: false)
+        ptz.cameras = [cam]
+        wait(2) { ptz.online.contains(cam.id) }
+        XCTAssertTrue(ptz.online.contains(cam.id), "a camera that answers should show answering")
+
+        a.answers = false
+        wait(4) { !ptz.online.contains(cam.id) }
+        XCTAssertFalse(ptz.online.contains(cam.id), "a silent camera still showed answering")
+
+        a.answers = true                          // back on the network: the idle question finds it
+        wait(3) { ptz.online.contains(cam.id) }
+        XCTAssertTrue(ptz.online.contains(cam.id), "the camera came back but still showed not answering")
+    }
+
     // MARK: A Canon request fails while a stop is waiting
 
     /// Canon commands go one at a time. If one fails (here the camera turns down an exposure
@@ -90,6 +114,13 @@ final class FakeVISCACamera {
     private let lock = NSLock()
     private var _moves: [Move] = [], _zooms: [Bool] = []
     private(set) var port: UInt16 = 0
+    private var _answers = false
+    /// When true, every message is acknowledged and completed (y0 41 FF, y0 51 FF), as a
+    /// camera that answers does. Off by default: most tests only count what was sent.
+    var answers: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _answers }
+        set { lock.lock(); _answers = newValue; lock.unlock() }
+    }
 
     var moves: [Move] { lock.lock(); defer { lock.unlock() }; return _moves }
     /// One entry per zoom command: true for a zoom stop.
@@ -121,7 +152,14 @@ final class FakeVISCACamera {
                 if v.count == 9, v[2] == 0x06, v[3] == 0x01 { self._moves.append(Move(isStop: v[6] == 0x03 && v[7] == 0x03)) }
                 // Zoom: 81 01 04 07 xx FF; 00 is stop.
                 if v.count == 6, v[2] == 0x04, v[3] == 0x07 { self._zooms.append(v[4] == 0x00) }
+                let reply = self._answers
                 self.lock.unlock()
+                if reply {
+                    let seq = [UInt8](data[4..<8])
+                    for m: [UInt8] in [[0x90, 0x41, 0xFF], [0x90, 0x51, 0xFF]] {
+                        c.send(content: Data([0x01, 0x11, 0x00, UInt8(m.count)] + seq + m), completion: .contentProcessed { _ in })
+                    }
+                }
             }
             if err == nil { self.receive(c) }
         }
