@@ -102,6 +102,12 @@ struct ShotDeck: View {
     @State private var replacingPreset: (camera: UUID, n: Int)?
     /// For a camera that can't list its presets: which one "Save" writes to.
     @State private var presetSlot = ""
+    /// For a camera that keeps only the presets it has: which one the new shot goes over,
+    /// and the shot's name, carried to the confirm.
+    @State private var pickedPreset: Int?
+    @State private var replaceName = ""
+    /// Said at the top of the save popover when it comes back after a save the camera didn't keep.
+    @State private var saveNote: String?
     @State private var liveMove: (camera: UUID, run: () -> Void)?
     @State private var problem: String?
     @State private var drag: ShotDrag?
@@ -163,7 +169,7 @@ struct ShotDeck: View {
         .confirmationDialog(replaceQuestion, isPresented: Binding(get: { replacingPreset != nil }, set: { if !$0 { replacingPreset = nil } })) {
             Button("Replace on camera", role: .destructive) {
                 if let r = replacingPreset {
-                    ptz.replaceCameraPreset(r.n, camera: r.camera) { why in
+                    ptz.replaceCameraPreset(r.n, name: replaceName, camera: r.camera) { why in
                         if let why { problem = "Couldn't replace that preset. \(why)" }
                     }
                 }
@@ -290,14 +296,14 @@ struct ShotDeck: View {
             Button("Delete…") { deleting = (c.id, s) }
         case .preset(let n, _):
             if ptz.canSaveShots(c) {
-                Button("Replace with where the camera is now…") { replacingPreset = (c.id, n) }
+                Button("Replace with where the camera is now…") { replaceName = ""; replacingPreset = (c.id, n) }
                 Button("Delete from camera…") { deletingPreset = (c.id, n) }
             }
         }
     }
 
     func saveTile(_ c: PTZCamera) -> some View {
-        Button { newName = ""; saving = true } label: {
+        Button { newName = ""; saveNote = nil; pickedPreset = nil; saving = true } label: {
             VStack(spacing: 4) {
                 Image(systemName: "plus").font(.system(size: 16, weight: .bold))
                 Text("Save where \(c.name) is").font(.sans(12, .semibold)).lineLimit(2).multilineTextAlignment(.center)
@@ -385,7 +391,9 @@ struct ShotDeck: View {
 
     var replaceQuestion: String {
         guard let r = replacingPreset, let c = ptz.cameras.first(where: { $0.id == r.camera }) else { return "Replace this preset?" }
-        return "Replace \"\(ptz.presetNames(c)[r.n] ?? "Preset \(r.n)")\" on \(c.name) with where it's pointing now?"
+        let old = ptz.presetNames(c)[r.n] ?? "Preset \(r.n)"
+        return replaceName.isEmpty ? "Replace \"\(old)\" on \(c.name) with where it's pointing now?"
+            : "Replace \"\(old)\" on \(c.name) with where it's pointing now, as \"\(replaceName)\"?"
     }
 
     /// How a new shot on this camera is kept.
@@ -396,11 +404,27 @@ struct ShotDeck: View {
         case newPreset
         /// A preset number a person picks (cameras that can't list their presets).
         case chosenPreset
+        /// Over one of the camera's own presets, picked by a person and confirmed (cameras that
+        /// list their presets but don't keep new ones, like the Tenveo PTZCamera).
+        case replacePreset
     }
 
     static func saveWay(_ c: PTZCamera, _ ptz: PTZController) -> SaveWay {
-        if ptz.reportsPosition(c) { return .position }
-        return c.proto == .onvif ? .newPreset : .chosenPreset
+        saveWay(proto: c.proto, reportsPosition: ptz.reportsPosition(c), keepsNewPresets: ptz.keepsNewPresets(c))
+    }
+
+    static func saveWay(proto: VISCAProtocol, reportsPosition: Bool, keepsNewPresets: Bool) -> SaveWay {
+        if reportsPosition { return .position }
+        guard proto == .onvif else { return .chosenPreset }
+        return keepsNewPresets ? .newPreset : .replacePreset
+    }
+
+    /// The camera's presets a shot can go over, in number order, with their names.
+    static func replaceChoices(_ names: [Int: String]) -> [(n: Int, label: String)] {
+        names.keys.sorted().map { n in
+            let name = names[n] ?? ""
+            return (n, name.isEmpty || name == "\(n)" ? "Preset \(n)" : "\(n) · \(name)")
+        }
     }
 
     /// A preset number typed by a person: 1 to 255.
@@ -413,6 +437,10 @@ struct ShotDeck: View {
         let way = Self.saveWay(t, ptz)
         return VStack(alignment: .leading, spacing: T.s3) {
             Text("Save a shot on \(t.name)").font(.sans(14, .bold))
+            if let saveNote {
+                Text(saveNote).font(.sans(12, .semibold)).foregroundStyle(T.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             switch way {
             case .position:
                 Text("Pan, tilt and zoom, where the camera is pointing now.")
@@ -424,14 +452,28 @@ struct ShotDeck: View {
                 Text("This camera doesn't say where it's pointing or which presets it has, so the shot is saved on the camera as the preset you pick. Anything already saved in that preset is replaced.")
                     .font(.sans(12)).foregroundStyle(T.inkMuted).fixedSize(horizontal: false, vertical: true)
                 TextField("Preset number", text: $presetSlot).textFieldStyle(.roundedBorder)
+            case .replacePreset:
+                Text("This camera only keeps the presets it already has, so the shot goes over one of them. Pick which; you'll be asked to confirm.")
+                    .font(.sans(12)).foregroundStyle(T.inkMuted).fixedSize(horizontal: false, vertical: true)
+                let choices = Self.replaceChoices(ptz.presetNames(t))
+                if choices.isEmpty {
+                    Text("It has no presets yet. Save one with its own controls first.")
+                        .font(.sans(12)).foregroundStyle(T.inkMuted)
+                } else {
+                    Picker("Preset", selection: $pickedPreset) {
+                        Text("Pick a preset").tag(Int?.none)
+                        ForEach(choices, id: \.n) { c in Text(c.label).tag(Int?.some(c.n)) }
+                    }
+                }
             }
             TextField("Pulpit", text: $newName)
                 .textFieldStyle(.roundedBorder).onSubmit { save(t) }
             HStack {
                 Spacer()
                 Button("Cancel") { saving = false }.keyboardShortcut(.cancelAction)
-                Button(way == .chosenPreset ? "Save to preset" : "Save") { save(t) }.keyboardShortcut(.defaultAction)
-                    .disabled(way == .chosenPreset && Self.slot(presetSlot) == nil)
+                Button(way == .chosenPreset ? "Save to preset" : way == .replacePreset ? "Replace…" : "Save") { save(t) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled((way == .chosenPreset && Self.slot(presetSlot) == nil) || (way == .replacePreset && pickedPreset == nil))
             }
         }
         .padding(T.s4)
@@ -449,11 +491,27 @@ struct ShotDeck: View {
             }
         case .newPreset:
             ptz.saveCameraPreset(name, camera: t.id) { r in
-                if case .failure(let e) = r { problem = "The shot wasn't saved. \(e.description)" }
+                guard case .failure(let e) = r else { return }
+                if e.notKept {
+                    // Lead on to the way this camera does keep shots: over one of its presets.
+                    newName = name
+                    pickedPreset = nil
+                    saveNote = "\(t.name) didn't keep a new preset. Pick one of its presets for this shot to go over."
+                    saving = true
+                } else {
+                    problem = "The shot wasn't saved. \(e.description)"
+                }
             }
         case .chosenPreset:
             guard let n = Self.slot(presetSlot) else { return }
             ptz.storeCameraPreset(n, name: name, camera: t.id)
+        case .replacePreset:
+            guard let n = pickedPreset else { return }
+            replaceName = name
+            saving = false
+            // The popover closes first, then the confirm opens.
+            DispatchQueue.main.async { replacingPreset = (t.id, n) }
+            return
         }
         saving = false
     }

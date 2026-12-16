@@ -14,6 +14,20 @@ final class PresetShotTests: XCTestCase {
         XCTAssertEqual(ShotDeck.saveWay(onvif, ptz), .newPreset)
     }
 
+    /// ONVIF cameras that don't keep new presets save shots over one the person picks.
+    func testCamerasThatDontKeepNewPresetsAskWhichToReplace() {
+        XCTAssertEqual(ShotDeck.saveWay(proto: .onvif, reportsPosition: false, keepsNewPresets: true), .newPreset)
+        XCTAssertEqual(ShotDeck.saveWay(proto: .onvif, reportsPosition: false, keepsNewPresets: false), .replacePreset)
+        XCTAssertEqual(ShotDeck.saveWay(proto: .sonyUDP, reportsPosition: false, keepsNewPresets: false), .chosenPreset)
+        XCTAssertEqual(ShotDeck.saveWay(proto: .sonyUDP, reportsPosition: true, keepsNewPresets: true), .position)
+    }
+
+    func testPresetsOfferedForReplacingAreInNumberOrder() {
+        let c = ShotDeck.replaceChoices([33: "33", 2: "Pulpit", 1: "1"])
+        XCTAssertEqual(c.map(\.n), [1, 2, 33])
+        XCTAssertEqual(c.map(\.label), ["Preset 1", "2 · Pulpit", "Preset 33"])
+    }
+
     func testPickedPresetNumberMustBeOneTo255() {
         XCTAssertEqual(ShotDeck.slot(" 12 "), 12)
         XCTAssertNil(ShotDeck.slot("0"))

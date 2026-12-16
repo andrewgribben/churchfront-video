@@ -422,10 +422,13 @@ enum ControlTools {
             if kind == .position, !ptz.reportsPosition(c) {
                 // The camera can't say where it's pointing: keep the shot as a new preset on the camera.
                 guard c.proto == .onvif else { throw fail("\(c.name) doesn't say where it's pointing or which presets it has. Save this shot in CueVideo and pick a preset number.") }
+                guard ptz.keepsNewPresets(c) else {
+                    throw fail("\(c.name) only keeps the presets it already has, so a shot has to go over one of them. A person can do that in Operate: Save shot asks which preset, and to confirm.")
+                }
                 ptz.saveCameraPreset(name, camera: c.id) { r in
                     switch r {
                     case .success(let n): done(ok("Saved \(name) on \(c.name) as camera preset \(n)"))
-                    case .failure(let e): done(["error": "Nothing was saved. \(e.description)"])
+                    case .failure(let e): done(["error": "Nothing was saved. \(e.description)" + (e.notKept ? " A person can save this shot over one of the camera's presets in Operate: Save shot asks which, and to confirm." : "")])
                     }
                 }
                 return

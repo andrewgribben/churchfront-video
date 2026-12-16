@@ -233,4 +233,62 @@ final class ONVIFLinkTests: XCTestCase {
         ptz.trackDriveRaw(pan: 0, tilt: 0, camera: cam.id)
         wait(1) { !self.bodies("Stop").isEmpty }
     }
+
+    // MARK: Cameras that keep only the presets they have (owner's answer on #8)
+
+    /// After a new preset isn't kept, the camera is remembered as one whose shots go over an
+    /// existing preset, so "Save shot" asks which one rather than failing again.
+    func testCameraThatDoesntKeepNewPresetsIsRemembered() {
+        FakeONVIF.replies["SetPreset"] = (200, ONVIFClientTests.envelope("<tptz:SetPresetResponse><tptz:PresetToken>9</tptz:PresetToken></tptz:SetPresetResponse>"))
+        FakeONVIF.replies["RemovePreset"] = (200, ONVIFClientTests.envelope("<tptz:RemovePresetResponse/>"))
+        FakeONVIF.replies["GetDeviceInformation"] = (200, ONVIFFixtures.deviceInfo.replacingOccurrences(of: "PTZCamera", with: "OtherModel"))
+        let (ptz, cam) = camera()
+        XCTAssertTrue(ptz.keepsNewPresets(cam))
+        guard case .failure(let e) = saveShot(ptz, cam, "Pulpit") else { return XCTFail("reported as saved") }
+        XCTAssertTrue(e.notKept)
+        XCTAssertFalse(ptz.keepsNewPresets(cam))
+    }
+
+    /// A save the camera refuses for another reason doesn't count as "doesn't keep new presets".
+    func testOtherSaveFailuresDontChangeTheWayShotsAreSaved() {
+        FakeONVIF.replies["SetPreset"] = (500, "")
+        FakeONVIF.replies["GetDeviceInformation"] = (200, ONVIFFixtures.deviceInfo.replacingOccurrences(of: "PTZCamera", with: "OtherModel"))
+        let (ptz, cam) = camera()
+        guard case .failure(let e) = saveShot(ptz, cam, "Pulpit") else { return XCTFail("reported as saved") }
+        XCTAssertFalse(e.notKept)
+        XCTAssertTrue(ptz.keepsNewPresets(cam))
+    }
+
+    /// The shot goes over the preset the person picked, that one only, and takes the shot's name.
+    func testShotSavedOverAPickedPresetTakesItsName() {
+        let (ptz, cam) = camera()
+        var why: String?? = .none
+        ptz.replaceCameraPreset(3, name: "Pulpit", camera: cam.id) { why = .some($0) }
+        wait(3) { why != nil }
+        XCTAssertEqual(why, .some(nil))
+        let sets = bodies("SetPreset")
+        XCTAssertEqual(sets.count, 1)
+        XCTAssertTrue(sets[0].contains("<tptz:PresetToken>3</tptz:PresetToken>"))
+        XCTAssertTrue(bodies("RemovePreset").isEmpty)
+        XCTAssertEqual(ptz.presetNames(ptz.cameras[0])[3], "Pulpit")
+    }
+
+    /// If the camera refuses the replace, the preset keeps its old name.
+    func testRefusedReplaceKeepsTheOldName() {
+        FakeONVIF.replies["SetPreset"] = (500, "")
+        let (ptz, cam) = camera()
+        var why: String?? = .none
+        ptz.replaceCameraPreset(3, name: "Pulpit", camera: cam.id) { why = .some($0) }
+        wait(3) { why != nil }
+        XCTAssertNotNil(why ?? nil)
+        XCTAssertEqual(ptz.presetNames(ptz.cameras[0])[3], "3")
+    }
+
+    /// The Tenveo is known not to keep new presets: shots go straight to replacing one, with no
+    /// trial save into a slot that might hold an unlisted joystick preset.
+    func testTenveoGoesStraightToReplacing() {
+        let (ptz, cam) = camera()
+        XCTAssertEqual(ptz.models[cam.id], "IP Camera PTZCamera")
+        XCTAssertFalse(ptz.keepsNewPresets(cam))
+    }
 }

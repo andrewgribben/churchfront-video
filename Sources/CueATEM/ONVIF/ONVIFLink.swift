@@ -305,7 +305,7 @@ final class ONVIFLink: PTZLink, @unchecked Sendable {   // state is only touched
                 result = .success(n)
             } else {
                 try? await c.removePreset(profile: p.token, token: kept)
-                result = .failure(PresetError("The camera took the preset but doesn't list it, so it wasn't kept."))
+                result = .failure(PresetError("The camera took the preset but doesn't list it, so it wasn't kept.", notKept: true))
             }
         }) { [weak self] err in
             if let err, case .failure = result { result = .failure(PresetError("The camera refused: \(err)")) }

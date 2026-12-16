@@ -363,7 +363,10 @@ protocol PTZLink: AnyObject {
 /// Why a camera preset couldn't be saved.
 public struct PresetError: Error, Equatable, CustomStringConvertible {
     public let description: String
-    public init(_ d: String) { description = d }
+    /// The camera took the new preset but didn't keep it in its list: it only keeps presets in
+    /// slots it already has, so a shot has to go over one of those.
+    public let notKept: Bool
+    public init(_ d: String, notKept: Bool = false) { description = d; self.notKept = notKept }
 }
 
 extension PTZLink {
@@ -1548,8 +1551,28 @@ public final class PTZController: ObservableObject {
     public func saveCameraPreset(_ name: String, camera id: UUID, done: @escaping (Result<Int, PresetError>) -> Void) {
         queue.async {
             guard let l = self.links[id] else { DispatchQueue.main.async { done(.failure(PresetError("That camera isn't set up."))) }; return }
-            l.savePreset(name: name) { r in DispatchQueue.main.async { done(r) } }
+            l.savePreset(name: name) { r in
+                DispatchQueue.main.async {
+                    if case .failure(let e) = r, e.notKept { self.dropsNewPresets.insert(id) }
+                    done(r)
+                }
+            }
         }
+    }
+
+    /// Cameras that didn't keep a new preset (#8): their shots go over a preset they already
+    /// have, picked by a person. Main thread.
+    @Published public private(set) var dropsNewPresets: Set<UUID> = []
+
+    /// Camera models known not to keep a preset saved into a slot they don't already list (#8):
+    /// the Tenveo PTZCamera. Trying would write into a slot that may hold a preset saved by its
+    /// joystick and not listed over ONVIF, then remove it, so these go straight to replacing a
+    /// listed preset.
+    public static let modelsThatDropNewPresets: Set<String> = ["IP Camera PTZCamera"]
+
+    /// Whether a new shot on this camera can go into a new preset slot.
+    public func keepsNewPresets(_ c: PTZCamera) -> Bool {
+        !dropsNewPresets.contains(c.id) && !Self.modelsThatDropNewPresets.contains(models[c.id] ?? "")
     }
 
     /// Saves where the camera is pointing into camera preset n, writing over what's there, and
@@ -1560,10 +1583,18 @@ public final class PTZController: ObservableObject {
     }
 
     /// Writes over camera preset n with where the camera is pointing now. A person confirms first.
-    public func replaceCameraPreset(_ n: Int, camera id: UUID, done: @escaping (String?) -> Void) {
+    /// With a name, the preset is called that in CueVideo once the camera has taken it.
+    public func replaceCameraPreset(_ n: Int, name: String = "", camera id: UUID, done: @escaping (String?) -> Void) {
         queue.async {
             guard let l = self.links[id] else { DispatchQueue.main.async { done("That camera isn't set up.") }; return }
-            l.replacePreset(n) { why in DispatchQueue.main.async { done(why) } }
+            l.replacePreset(n) { why in
+                DispatchQueue.main.async {
+                    if why == nil, !name.isEmpty, let i = self.cameras.firstIndex(where: { $0.id == id }) {
+                        self.cameras[i].presetNames[n] = name
+                    }
+                    done(why)
+                }
+            }
         }
     }
 
