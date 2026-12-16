@@ -553,6 +553,10 @@ enum ControlTools {
             else if let i = intValue(v), let hit = ptz.cameras.first(where: { $0.atemInput == i }) { c = hit }
             else if let i = try? source(v), let hit = ptz.cameras.first(where: { $0.atemInput == i }) { c = hit }
             else { throw fail("No camera called \(v). Cameras: \(ptz.cameras.map(\.name).joined(separator: ", ")).") }
+        } else if booth.store.camerasOnly {
+            // No switcher: the camera picked in Operate.
+            guard let hit = ptz.picked else { throw fail("No camera is picked. Name one with camera.") }
+            c = hit
         } else {
             let next = atem.state.preview[booth.me]
             guard let hit = ptz.cameras.first(where: { $0.atemInput == next && !$0.host.isEmpty }) else {

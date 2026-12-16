@@ -110,8 +110,11 @@ struct ShotDeck: View {
     static let noReading = "The camera didn't report its settings, so the shot wasn't saved. Check that it's answering and try again."
 
     var cams: [PTZCamera] { ptz.cameras.filter { !$0.host.isEmpty } }
-    func onLive(_ c: PTZCamera) -> Bool { c.atemInput.map { (atem.state.tally[$0] ?? 0) & 1 != 0 } ?? false }
-    func onNext(_ c: PTZCamera) -> Bool { c.atemInput != nil && c.atemInput == atem.state.preview[booth.me] }
+    // With no switcher there is no Live, and the picked camera stands in for Next.
+    func onLive(_ c: PTZCamera) -> Bool { !store.camerasOnly && (c.atemInput.map { (atem.state.tally[$0] ?? 0) & 1 != 0 } ?? false) }
+    func onNext(_ c: PTZCamera) -> Bool {
+        store.camerasOnly ? c.id == ptz.selected : c.atemInput != nil && c.atemInput == atem.state.preview[booth.me]
+    }
 
     var shown: PTZCamera? {
         if let id = viewingLive, let c = cams.first(where: { $0.id == id }), onLive(c) { return c }
@@ -128,7 +131,7 @@ struct ShotDeck: View {
                 grid(c)
                 pager(c)
             } else {
-                note("Put a camera on Next to see its shots. Tap a camera above.")
+                note(store.camerasOnly ? "Pick a camera to see its shots. Tap a camera above." : "Put a camera on Next to see its shots. Tap a camera above.")
             }
         }
         .onChange(of: atem.state.preview[booth.me]) { _, _ in viewingLive = nil }
@@ -199,13 +202,14 @@ struct ShotDeck: View {
         let live = onLive(c), next = onNext(c), open = shown?.id == c.id
         let count = deck.items(c, ptz).count
         return Button {
-            if live { viewingLive = c.id }
+            if store.camerasOnly { ptz.selected = c.id }
+            else if live { viewingLive = c.id }
             else if let i = c.atemInput { viewingLive = nil; atem.setPreview(i, me: booth.me) }
         } label: {
             HStack(spacing: 6) {
                 Text(c.name).font(.sans(13, .bold)).lineLimit(1)
                 if live || next {
-                    Text(live ? "LIVE" : "NEXT").font(.sans(9, .bold)).tracking(0.8).foregroundStyle(.white)
+                    Text(live ? "LIVE" : (store.camerasOnly ? "PICKED" : "NEXT")).font(.sans(9, .bold)).tracking(0.8).foregroundStyle(.white)
                         .padding(.horizontal, 4).frame(height: 15)
                         .background(RoundedRectangle(cornerRadius: 3).fill(live ? T.program : T.preview))
                 }
@@ -219,7 +223,7 @@ struct ShotDeck: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
-        .help(live ? "\(c.name) is on Live. Show its shots (they ask before moving it)." : "Put \(c.name) on Next")
+        .help(store.camerasOnly ? "Drive \(c.name)" : live ? "\(c.name) is on Live. Show its shots (they ask before moving it)." : "Put \(c.name) on Next")
     }
 
     func liveBanner(_ c: PTZCamera) -> some View {
