@@ -346,6 +346,12 @@ protocol PTZLink: AnyObject {
     func goTo(_ p: PTZPosition)
     /// Delete a preset stored on the camera itself. Calls back with nil when it worked, or why not.
     func deletePreset(_ n: Int, _ done: @escaping (String?) -> Void)
+    /// Saves where the camera is pointing as a new camera preset, in a slot the camera isn't
+    /// using, and checks the camera kept it. Calls back (on the link's queue) with the preset's
+    /// number, or why it couldn't. Only for cameras that list their presets.
+    func savePreset(name: String, _ done: @escaping (Result<Int, PresetError>) -> Void)
+    /// Writes over camera preset n with where the camera is pointing now (a person confirmed it).
+    func replacePreset(_ n: Int, _ done: @escaping (String?) -> Void)
     /// Read the exposure now (reported through onExposure).
     func readExposure()
     /// Set any of gain, shutter and iris, switching just those to manual.
@@ -354,7 +360,17 @@ protocol PTZLink: AnyObject {
     func autoExposure()
 }
 
+/// Why a camera preset couldn't be saved.
+public struct PresetError: Error, Equatable, CustomStringConvertible {
+    public let description: String
+    public init(_ d: String) { description = d }
+}
+
 extension PTZLink {
+    func savePreset(name: String, _ done: @escaping (Result<Int, PresetError>) -> Void) {
+        done(.failure(PresetError("This camera can't say which presets it's using, so pick a preset number to save to.")))
+    }
+    func replacePreset(_ n: Int, _ done: @escaping (String?) -> Void) { store(n); done(nil) }
     func readShotPosition(_ done: @escaping (PTZPosition?) -> Void) { readPosition(done) }
     func readZoom(_ done: @escaping (Int?) -> Void) { readPosition { done($0?.zoom) } }
 }
@@ -1472,6 +1488,8 @@ public final class PTZController: ObservableObject {
             guard let l = self.links[id] else { DispatchQueue.main.async { done?(false) }; return }
             l.readShotPosition { p in
                 DispatchQueue.main.async {
+                    // Answering, but no position: this camera's shots have to be camera presets.
+                    if p == nil, self.online.contains(id) { self.positionless.insert(id) }
                     guard let p, let i = self.cameras.firstIndex(where: { $0.id == id }) else { done?(false); return }
                     if let r = replacing, let j = self.cameras[i].shots.firstIndex(where: { $0.id == r }) {
                         self.cameras[i].shots[j].kind = .position
@@ -1485,6 +1503,38 @@ public final class PTZController: ObservableObject {
                     done?(true)
                 }
             }
+        }
+    }
+
+    /// Cameras that answer but don't say where they're pointing (every ONVIF camera here, and
+    /// VISCA cameras that never answer the pan/tilt question). Their shots are saved as camera
+    /// presets instead. Main thread.
+    @Published public private(set) var positionless: Set<UUID> = []
+
+    /// Whether shots on this camera are saved as positions in CueVideo (true) or as camera presets.
+    public func reportsPosition(_ c: PTZCamera) -> Bool { c.proto != .onvif && !positionless.contains(c.id) }
+
+    /// Saves where the camera is pointing as a new camera preset named `name`, in a slot the
+    /// camera isn't using, and checks the camera kept it. Calls back on main with its number or why not.
+    public func saveCameraPreset(_ name: String, camera id: UUID, done: @escaping (Result<Int, PresetError>) -> Void) {
+        queue.async {
+            guard let l = self.links[id] else { DispatchQueue.main.async { done(.failure(PresetError("That camera isn't set up."))) }; return }
+            l.savePreset(name: name) { r in DispatchQueue.main.async { done(r) } }
+        }
+    }
+
+    /// Saves where the camera is pointing into camera preset n, writing over what's there, and
+    /// names it in CueVideo. For cameras that can't list their presets; a person confirms first.
+    public func storeCameraPreset(_ n: Int, name: String, camera id: UUID) {
+        if let i = cameras.firstIndex(where: { $0.id == id }), !name.isEmpty { cameras[i].presetNames[n] = name }
+        queue.async { self.links[id]?.store(n) }
+    }
+
+    /// Writes over camera preset n with where the camera is pointing now. A person confirms first.
+    public func replaceCameraPreset(_ n: Int, camera id: UUID, done: @escaping (String?) -> Void) {
+        queue.async {
+            guard let l = self.links[id] else { DispatchQueue.main.async { done("That camera isn't set up.") }; return }
+            l.replacePreset(n) { why in DispatchQueue.main.async { done(why) } }
         }
     }
 

@@ -1,0 +1,23 @@
+import XCTest
+import CueATEM
+@testable import CueVideo
+
+/// How "Save shot" keeps a shot, by camera (#5).
+final class PresetShotTests: XCTestCase {
+    override func tearDown() { UserDefaults.standard.removeObject(forKey: "ptzCameras") }
+
+    func testShotsAreKeptAsPositionsOrCameraPresets() {
+        let ptz = PTZController(load: false)
+        var sony = PTZCamera(); sony.proto = .sonyUDP
+        var onvif = PTZCamera(); onvif.proto = .onvif
+        XCTAssertEqual(ShotDeck.saveWay(sony, ptz), .position)
+        XCTAssertEqual(ShotDeck.saveWay(onvif, ptz), .newPreset)
+    }
+
+    func testPickedPresetNumberMustBeOneTo255() {
+        XCTAssertEqual(ShotDeck.slot(" 12 "), 12)
+        XCTAssertNil(ShotDeck.slot("0"))
+        XCTAssertNil(ShotDeck.slot("256"))
+        XCTAssertNil(ShotDeck.slot("pulpit"))
+    }
+}

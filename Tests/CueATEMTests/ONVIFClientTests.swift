@@ -188,10 +188,13 @@ final class FakeONVIF: URLProtocol {
     nonisolated(unsafe) static var bodies: [String] = []
     /// Given the login's Created time; true to accept it.
     nonisolated(unsafe) static var acceptLogin: (Date) -> Bool = { _ in true }
+    /// Called (with the lock held) for each request's operation and body, before the reply is
+    /// picked: a test can change later replies, as a camera's state would change.
+    nonisolated(unsafe) static var onRequest: ((String, String) -> Void)?
 
     static func reset() {
         lock.lock(); defer { lock.unlock() }
-        replies = [:]; requests = []; bodies = []; acceptLogin = { _ in true }
+        replies = [:]; requests = []; bodies = []; acceptLogin = { _ in true }; onRequest = nil
     }
 
     static func serveTenveo() {
@@ -222,6 +225,7 @@ final class FakeONVIF: URLProtocol {
         FakeONVIF.lock.lock()
         FakeONVIF.requests.append(request)
         FakeONVIF.bodies.append(text)
+        FakeONVIF.onRequest?(op, text)
         var reply = FakeONVIF.replies[op] ?? (500, "")
         let accept = FakeONVIF.acceptLogin
         FakeONVIF.lock.unlock()

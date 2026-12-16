@@ -128,4 +128,81 @@ final class ONVIFLinkTests: XCTestCase {
         wait(3) { !ptz.online.contains(cam.id) }
         XCTAssertFalse(ptz.online.contains(cam.id))
     }
+
+    // MARK: Shots saved as camera presets (#5)
+
+    /// The Tenveo's presets (1–8 and 33) with one more, as the camera lists them after a save.
+    private static func presets173(adding token: String, name: String) -> String {
+        ONVIFFixtures.presets173.replacingOccurrences(of: "</tptz:GetPresetsResponse>",
+            with: "<tptz:Preset token=\"\(token)\"><tt:Name>\(name)</tt:Name></tptz:Preset></tptz:GetPresetsResponse>")
+    }
+
+    private func saveShot(_ ptz: PTZController, _ cam: PTZCamera, _ name: String) -> Result<Int, PresetError>? {
+        var result: Result<Int, PresetError>?
+        ptz.saveCameraPreset(name, camera: cam.id) { result = $0 }
+        wait(3) { result != nil }
+        return result
+    }
+
+    func testCamerasThatCantSayWhereTheyPointSaveShotsAsPresets() {
+        let (ptz, cam) = camera()
+        XCTAssertFalse(ptz.reportsPosition(cam))
+        var visca = PTZCamera(); visca.proto = .sonyUDP
+        XCTAssertTrue(ptz.reportsPosition(visca))
+    }
+
+    /// "Save shot" puts the view in the lowest slot the camera doesn't list (9 here), names it,
+    /// and shows it once the camera lists it. Nothing already on the camera is written to.
+    func testSaveShotMakesANewPresetInAFreeSlot() {
+        FakeONVIF.replies["SetPreset"] = (200, ONVIFClientTests.envelope("<tptz:SetPresetResponse><tptz:PresetToken>9</tptz:PresetToken></tptz:SetPresetResponse>"))
+        FakeONVIF.onRequest = { op, _ in
+            if op == "SetPreset" { FakeONVIF.replies["GetPresets"] = (200, Self.presets173(adding: "9", name: "Pulpit")) }
+        }
+        let (ptz, cam) = camera()
+        XCTAssertEqual(saveShot(ptz, cam, "Pulpit"), .success(9))
+        let sets = bodies("SetPreset")
+        XCTAssertEqual(sets.count, 1)
+        XCTAssertTrue(sets[0].contains("<tptz:PresetToken>9</tptz:PresetToken>"), "not the free slot")
+        XCTAssertTrue(sets[0].contains("<tptz:PresetName>Pulpit</tptz:PresetName>"))
+        XCTAssertTrue(bodies("RemovePreset").isEmpty)
+        wait(1) { ptz.reportedPresets[cam.id]?[9] != nil }
+        XCTAssertEqual(ptz.reportedPresets[cam.id]?[9], "Pulpit")
+    }
+
+    /// The Tenveo accepts a preset in a slot it doesn't list and then doesn't list it (#8).
+    /// Such a save is taken back (that slot only) and reported, never shown as a shot.
+    func testPresetTheCameraDoesntListIsTakenBackAndReported() {
+        FakeONVIF.replies["SetPreset"] = (200, ONVIFClientTests.envelope("<tptz:SetPresetResponse><tptz:PresetToken>9</tptz:PresetToken></tptz:SetPresetResponse>"))
+        FakeONVIF.replies["RemovePreset"] = (200, ONVIFClientTests.envelope("<tptz:RemovePresetResponse/>"))
+        let (ptz, cam) = camera()
+        guard case .failure(let e) = saveShot(ptz, cam, "Pulpit") else { return XCTFail("reported as saved") }
+        XCTAssertTrue(e.description.contains("doesn't list"), e.description)
+        let removes = bodies("RemovePreset")
+        XCTAssertEqual(removes.count, 1)
+        XCTAssertTrue(removes[0].contains("<tptz:PresetToken>9</tptz:PresetToken>"), "removed something other than the new slot")
+        XCTAssertNil(ptz.reportedPresets[cam.id]?[9])
+    }
+
+    /// Replacing a preset writes over that one preset only, keeping its name.
+    func testReplaceWritesOverOnlyThatPreset() {
+        let (ptz, cam) = camera()
+        var why: String?? = .none
+        ptz.replaceCameraPreset(3, camera: cam.id) { why = .some($0) }
+        wait(3) { why != nil }
+        XCTAssertEqual(why, .some(nil))
+        let sets = bodies("SetPreset")
+        XCTAssertEqual(sets.count, 1)
+        XCTAssertTrue(sets[0].contains("<tptz:PresetToken>3</tptz:PresetToken>"))
+        XCTAssertTrue(sets[0].contains("<tptz:PresetName>3</tptz:PresetName>"))
+    }
+
+    /// A preset the camera doesn't have can't be "replaced" (that would be a new one).
+    func testReplaceRefusesAPresetTheCameraDoesntHave() {
+        let (ptz, cam) = camera()
+        var why: String?? = .none
+        ptz.replaceCameraPreset(20, camera: cam.id) { why = .some($0) }
+        wait(2) { why != nil }
+        XCTAssertNotNil(why ?? nil)
+        XCTAssertTrue(bodies("SetPreset").isEmpty)
+    }
 }

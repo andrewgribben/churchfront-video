@@ -262,6 +262,51 @@ final class ONVIFLink: PTZLink, @unchecked Sendable {   // state is only touched
         run({ c, p in try await c.setPreset(profile: p.token, token: t, name: "\(n)") }) { [weak self] _ in self?.readPresets() }
     }
 
+    /// The highest preset number "Save shot" uses; slots above are left for other uses (and tests).
+    static let lastShotPreset = 99
+
+    /// Saves where the camera is as a new preset named `name`, in the lowest slot the camera
+    /// doesn't list, then reads the list again to check the camera kept it. Some cameras
+    /// (the Tenveo PTZCamera) accept a preset they then don't list; that one is removed again
+    /// and the save is reported as failed, so a shot never points at a preset nobody can see.
+    func savePreset(name: String, _ done: @escaping (Result<Int, PresetError>) -> Void) {
+        let first = camera.firstPreset
+        var result: Result<Int, PresetError> = .failure(PresetError("The camera didn't answer."))
+        run({ c, p in
+            let before = try await c.presets(profile: p.token)
+            let taken = Set(before.map(\.token))
+            guard let n = (1...Self.lastShotPreset).first(where: { !taken.contains(String($0 - 1 + first)) }) else {
+                result = .failure(PresetError("The camera has no free preset slot up to \(Self.lastShotPreset)."))
+                return
+            }
+            let t = String(n - 1 + first)
+            let kept = try await c.setPreset(profile: p.token, token: t, name: String((name.isEmpty ? "Shot \(n)" : name).prefix(32)))
+            let after = try await c.presets(profile: p.token)
+            if after.contains(where: { $0.token == kept }) {
+                result = .success(n)
+            } else {
+                try? await c.removePreset(profile: p.token, token: kept)
+                result = .failure(PresetError("The camera took the preset but doesn't list it, so it wasn't kept."))
+            }
+        }) { [weak self] err in
+            if let err, case .failure = result { result = .failure(PresetError("The camera refused: \(err)")) }
+            guard let self else { done(result); return }
+            self.readPresets { done(result) }
+        }
+    }
+
+    /// Writes over preset n with where the camera is now, keeping its name.
+    func replacePreset(_ n: Int, _ done: @escaping (String?) -> Void) {
+        guard let t = tokens[n] else { done("The camera has no preset \(n)."); return }
+        run({ c, p in
+            let name = try await c.presets(profile: p.token).first(where: { $0.token == t })?.name ?? "\(n)"
+            _ = try await c.setPreset(profile: p.token, token: t, name: name, replacing: true)
+        }) { [weak self] err in
+            guard let self else { done(err.map { "\($0)" }); return }
+            self.readPresets { done(err.map { "The camera refused: \($0)" }) }
+        }
+    }
+
     func deletePreset(_ n: Int, _ done: @escaping (String?) -> Void) {
         guard tokens[n] != nil else { done("The camera has no preset \(n)."); return }
         let t = token(n)

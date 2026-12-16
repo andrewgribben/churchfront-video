@@ -419,6 +419,17 @@ enum ControlTools {
             guard !name.isEmpty else { throw fail("Give the shot a name.") }
             let kind = ShotKind(rawValue: a["kind"] as? String ?? "position") ?? .position
             let existing = (a["replace"] as? Bool ?? false) ? c.shots.first { $0.name.lowercased() == name.lowercased() } : nil
+            if kind == .position, !ptz.reportsPosition(c) {
+                // The camera can't say where it's pointing: keep the shot as a new preset on the camera.
+                guard c.proto == .onvif else { throw fail("\(c.name) doesn't say where it's pointing or which presets it has. Save this shot in CueVideo and pick a preset number.") }
+                ptz.saveCameraPreset(name, camera: c.id) { r in
+                    switch r {
+                    case .success(let n): done(ok("Saved \(name) on \(c.name) as camera preset \(n)"))
+                    case .failure(let e): done(["error": "Nothing was saved. \(e.description)"])
+                    }
+                }
+                return
+            }
             ptz.saveShot(name, camera: c.id, kind: kind, replacing: existing?.id) { worked in
                 done(worked ? ok("Saved \(kind.rawValue) shot \(name) on \(c.name)")
                             : ["error": "\(c.name) didn't report its settings, so nothing was saved."])

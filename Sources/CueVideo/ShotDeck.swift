@@ -99,6 +99,9 @@ struct ShotDeck: View {
     @State private var renaming: (camera: UUID, shot: PTZShot)?
     @State private var deleting: (camera: UUID, shot: PTZShot)?
     @State private var deletingPreset: (camera: UUID, n: Int)?
+    @State private var replacingPreset: (camera: UUID, n: Int)?
+    /// For a camera that can't list its presets: which one "Save" writes to.
+    @State private var presetSlot = ""
     @State private var liveMove: (camera: UUID, run: () -> Void)?
     @State private var problem: String?
     @State private var drag: ShotDrag?
@@ -153,6 +156,18 @@ struct ShotDeck: View {
             }
         } message: {
             Text("This removes it from the camera itself, for every controller that uses it. It can't be undone.")
+        }
+        .confirmationDialog(replaceQuestion, isPresented: Binding(get: { replacingPreset != nil }, set: { if !$0 { replacingPreset = nil } })) {
+            Button("Replace on camera", role: .destructive) {
+                if let r = replacingPreset {
+                    ptz.replaceCameraPreset(r.n, camera: r.camera) { why in
+                        if let why { problem = "Couldn't replace that preset. \(why)" }
+                    }
+                }
+                replacingPreset = nil
+            }
+        } message: {
+            Text("The preset will point where the camera is now, for every controller that uses it. What it pointed at before can't be brought back.")
         }
         .confirmationDialog(liveQuestion, isPresented: Binding(get: { liveMove != nil }, set: { if !$0 { liveMove = nil } })) {
             Button("Move it on Live", role: .destructive) { liveMove?.run(); liveMove = nil }
@@ -270,7 +285,10 @@ struct ShotDeck: View {
             Divider()
             Button("Delete…") { deleting = (c.id, s) }
         case .preset(let n, _):
-            if ptz.canSaveShots(c) { Button("Delete from camera…") { deletingPreset = (c.id, n) } }
+            if ptz.canSaveShots(c) {
+                Button("Replace with where the camera is now…") { replacingPreset = (c.id, n) }
+                Button("Delete from camera…") { deletingPreset = (c.id, n) }
+            }
         }
     }
 
@@ -361,17 +379,55 @@ struct ShotDeck: View {
         return "Delete \"\(ptz.presetNames(c)[d.n] ?? "Preset \(d.n)")\" from \(c.name)?"
     }
 
+    var replaceQuestion: String {
+        guard let r = replacingPreset, let c = ptz.cameras.first(where: { $0.id == r.camera }) else { return "Replace this preset?" }
+        return "Replace \"\(ptz.presetNames(c)[r.n] ?? "Preset \(r.n)")\" on \(c.name) with where it's pointing now?"
+    }
+
+    /// How a new shot on this camera is kept.
+    enum SaveWay: Equatable {
+        /// Pan, tilt and zoom, kept by CueVideo.
+        case position
+        /// A new preset on the camera, in a slot it isn't using (cameras that list their presets).
+        case newPreset
+        /// A preset number a person picks (cameras that can't list their presets).
+        case chosenPreset
+    }
+
+    static func saveWay(_ c: PTZCamera, _ ptz: PTZController) -> SaveWay {
+        if ptz.reportsPosition(c) { return .position }
+        return c.proto == .onvif ? .newPreset : .chosenPreset
+    }
+
+    /// A preset number typed by a person: 1 to 255.
+    static func slot(_ s: String) -> Int? {
+        guard let n = Int(s.trimmingCharacters(in: .whitespaces)), (1...255).contains(n) else { return nil }
+        return n
+    }
+
     func savePopover(_ t: PTZCamera) -> some View {
-        VStack(alignment: .leading, spacing: T.s3) {
+        let way = Self.saveWay(t, ptz)
+        return VStack(alignment: .leading, spacing: T.s3) {
             Text("Save a shot on \(t.name)").font(.sans(14, .bold))
-            Text("Pan, tilt and zoom, where the camera is pointing now.")
-                .font(.sans(12)).foregroundStyle(T.inkMuted)
+            switch way {
+            case .position:
+                Text("Pan, tilt and zoom, where the camera is pointing now.")
+                    .font(.sans(12)).foregroundStyle(T.inkMuted)
+            case .newPreset:
+                Text("This camera doesn't say where it's pointing, so the shot is saved on the camera as a new preset, in a slot it isn't using.")
+                    .font(.sans(12)).foregroundStyle(T.inkMuted).fixedSize(horizontal: false, vertical: true)
+            case .chosenPreset:
+                Text("This camera doesn't say where it's pointing or which presets it has, so the shot is saved on the camera as the preset you pick. Anything already saved in that preset is replaced.")
+                    .font(.sans(12)).foregroundStyle(T.inkMuted).fixedSize(horizontal: false, vertical: true)
+                TextField("Preset number", text: $presetSlot).textFieldStyle(.roundedBorder)
+            }
             TextField("Pulpit", text: $newName)
                 .textFieldStyle(.roundedBorder).onSubmit { save(t) }
             HStack {
                 Spacer()
                 Button("Cancel") { saving = false }.keyboardShortcut(.cancelAction)
-                Button("Save") { save(t) }.keyboardShortcut(.defaultAction)
+                Button(way == .chosenPreset ? "Save to preset" : "Save") { save(t) }.keyboardShortcut(.defaultAction)
+                    .disabled(way == .chosenPreset && Self.slot(presetSlot) == nil)
             }
         }
         .padding(T.s4)
@@ -380,7 +436,21 @@ struct ShotDeck: View {
 
     func save(_ t: PTZCamera) {
         let name = newName.trimmingCharacters(in: .whitespaces)
-        ptz.saveShot(name, camera: t.id, kind: .position) { if !$0 { problem = Self.noReading } }
+        switch Self.saveWay(t, ptz) {
+        case .position:
+            ptz.saveShot(name, camera: t.id, kind: .position) { ok in
+                guard !ok else { return }
+                problem = ptz.reportsPosition(t) ? Self.noReading
+                    : "\(t.name) doesn't say where it's pointing, so the shot wasn't saved. Save again to keep it on the camera as a preset."
+            }
+        case .newPreset:
+            ptz.saveCameraPreset(name, camera: t.id) { r in
+                if case .failure(let e) = r { problem = "The shot wasn't saved. \(e.description)" }
+            }
+        case .chosenPreset:
+            guard let n = Self.slot(presetSlot) else { return }
+            ptz.storeCameraPreset(n, name: name, camera: t.id)
+        }
         saving = false
     }
 
