@@ -58,7 +58,11 @@ struct KeychainLogin {
 public enum CameraLogin {
     private static let item = KeychainLogin(service: "CueVideo camera admin login", account: "canon", userKey: "cameraLoginUser")
 
-    public struct Credential { public let user: String; public let password: String }
+    public struct Credential: Sendable {
+        public let user: String
+        public let password: String
+        public init(user: String, password: String) { self.user = user; self.password = password }
+    }
 
     public static func load() -> Credential? { item.load() }
 
