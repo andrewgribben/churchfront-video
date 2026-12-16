@@ -133,7 +133,8 @@ struct RouteButton: Codable, Hashable, Identifiable {
 ///     }
 ///
 /// `ndi` names an NDI source exactly as it appears on the network (Setup lists them).
-/// `proto` is canonXC (Canon HTTP), sonyUDP (VISCA over IP, UDP 52381) or rawTCP (VISCA over TCP 5678).
+/// `proto` is canonXC (Canon HTTP), sonyUDP (VISCA over IP, UDP 52381), rawTCP (VISCA over TCP 5678)
+/// or onvif (ONVIF, usually port 8080; its login lives in the Keychain, never here).
 struct CueConfig: Codable, Equatable {
     var atemHost = ""
     /// The M/E the volunteer runs, counted from 1 as on the switcher.

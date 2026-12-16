@@ -2,21 +2,24 @@ import Foundation
 import Network
 import Combine
 
-// PTZ cameras. Three ways in:
+// PTZ cameras. Four ways in:
 // - Canon (HTTP): Canon's own control protocol on port 80 (CR-N series and
 //   other Canon PTZs). Works out of the box and reports the camera's preset names.
 // - VISCA over IP (UDP 52381): Sony, BirdDog, newer PTZOptics, Panasonic in VISCA mode,
 //   Canon when its VISCA setting is on.
 // - VISCA over TCP (5678): PTZOptics and most budget cameras.
+// - ONVIF (HTTP, often port 8080 or 80): cameras that answer VISCA only in part, like the
+//   Tenveo PTZCamera. Needs the camera's login (kept in the Keychain). See ONVIF/ONVIFLink.swift.
 
 public enum VISCAProtocol: String, Codable, CaseIterable, Identifiable {
-    case canonXC, sonyUDP, rawTCP
+    case canonXC, sonyUDP, rawTCP, onvif
     public var id: String { rawValue }
     public var label: String {
         switch self {
         case .canonXC: return "Canon (HTTP)"
         case .sonyUDP: return "VISCA over IP (UDP)"
         case .rawTCP: return "VISCA over TCP"
+        case .onvif: return "ONVIF"
         }
     }
     public var defaultPort: UInt16 {
@@ -24,8 +27,11 @@ public enum VISCAProtocol: String, Codable, CaseIterable, Identifiable {
         case .canonXC: return 80
         case .sonyUDP: return 52381
         case .rawTCP: return 5678
+        case .onvif: return 8080
         }
     }
+    /// Whether it speaks VISCA (over UDP or TCP).
+    public var isVISCA: Bool { self == .sonyUDP || self == .rawTCP }
     /// Canon's HTTP protocol can't save presets without an admin login.
     public var canStorePresets: Bool { self != .canonXC }
 }
@@ -1232,6 +1238,7 @@ public final class PTZController: ObservableObject {
     /// Cameras being panned, tilted or zoomed by hand (or by Claude) right now. Main thread.
     private var moving: Set<UUID> = [], zooming: Set<UUID> = []
     private let key = "ptzCameras"
+    private var loginWatch: NSObjectProtocol?
 
     public init(load: Bool = true) {
         if load, let d = UserDefaults.standard.data(forKey: key), let c = try? JSONDecoder().decode([PTZCamera].self, from: d) {
@@ -1239,7 +1246,14 @@ public final class PTZController: ObservableObject {
         }
         selected = cameras.first?.id
         restart()
+        // A new ONVIF login takes effect straight away.
+        loginWatch = NotificationCenter.default.addObserver(forName: ONVIFLogin.changed, object: nil, queue: .main) { [weak self] n in
+            guard let self, let id = n.object as? UUID, self.cameras.contains(where: { $0.id == id && $0.proto == .onvif }) else { return }
+            self.restart()
+        }
     }
+
+    deinit { if let w = loginWatch { NotificationCenter.default.removeObserver(w) } }
 
     private func save() {
         if let d = try? JSONEncoder().encode(cameras) { UserDefaults.standard.set(d, forKey: key) }
@@ -1256,7 +1270,12 @@ public final class PTZController: ObservableObject {
             for l in self.links.values { l.stop() }
             self.links = [:]
             for c in cams {
-                let l: PTZLink = c.proto == .canonXC ? CanonLink(c, queue: self.queue) : VISCALink(c, queue: self.queue)
+                let l: PTZLink
+                switch c.proto {
+                case .canonXC: l = CanonLink(c, queue: self.queue)
+                case .onvif: l = ONVIFLink(c, queue: self.queue)
+                case .sonyUDP, .rawTCP: l = VISCALink(c, queue: self.queue)
+                }
                 l.onState = { [weak self] on in
                     DispatchQueue.main.async { if on { self?.online.insert(c.id) } else { self?.online.remove(c.id) } }
                 }

@@ -114,6 +114,36 @@ public enum StreamLogin {
     public static func savedUser(_ camera: UUID) -> String? { item(camera).savedUser }
 }
 
+/// A camera's ONVIF login, kept in this Mac's Keychain, one per camera. ONVIF cameras need it
+/// for everything but saying who they are. It never goes in the config file, and Claude can't read it.
+public enum ONVIFLogin {
+    /// Posted, with the camera's id as the object, when its login is saved or removed, so its
+    /// link reconnects with the new one.
+    public static let changed = Notification.Name("CueVideoONVIFLoginChanged")
+
+    private static func item(_ camera: UUID) -> KeychainLogin {
+        KeychainLogin(service: "CueVideo camera ONVIF login", account: camera.uuidString, userKey: "onvifLoginUser.\(camera.uuidString)")
+    }
+
+    public static func load(_ camera: UUID) -> CameraLogin.Credential? { item(camera).load() }
+
+    /// Saves (or replaces) the camera's login. Returns false if the Keychain refused.
+    @discardableResult
+    public static func save(_ camera: UUID, user: String, password: String) -> Bool {
+        let ok = item(camera).save(user: user, password: password)
+        NotificationCenter.default.post(name: changed, object: camera)
+        return ok
+    }
+
+    public static func clear(_ camera: UUID) {
+        item(camera).clear()
+        NotificationCenter.default.post(name: changed, object: camera)
+    }
+
+    public static func isSaved(_ camera: UUID) -> Bool { item(camera).isSaved }
+    public static func savedUser(_ camera: UUID) -> String? { item(camera).savedUser }
+}
+
 /// Answers the camera's login challenge (Basic or Digest) once with the saved login.
 final class LoginDelegate: NSObject, URLSessionTaskDelegate {
     let credential: URLCredential

@@ -361,6 +361,7 @@ struct CameraRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: T.s2) {
             controls
+            if camera.proto == .onvif { ONVIFLoginRow(camera: camera).padding(.leading, 18) }
             CameraPictureRow(camera: $camera).padding(.leading, 18)
         }
     }
@@ -387,7 +388,7 @@ struct CameraRow: View {
                     Button("Count from 0") { camera.firstPreset = 0 }
                     Button("Count from 1") { camera.firstPreset = 1 }
                 }
-                .help("Some VISCA cameras number their presets from 1 instead of 0")
+                .help(camera.proto == .onvif ? "Which camera preset is CueVideo's preset 1: camera preset 0, or 1" : "Some VISCA cameras number their presets from 1 instead of 0")
             } else {
                 Text("Read from the camera").font(.sans(11)).foregroundStyle(T.inkSubtle).frame(width: 130, alignment: .leading)
             }
@@ -547,6 +548,76 @@ struct StreamLoginRow: View {
     private func refresh() {
         saved = StreamLogin.isSaved(camera)
         user = StreamLogin.savedUser(camera) ?? (saved ? user : "")
+    }
+}
+
+/// An ONVIF camera's login (kept in the Keychain), and a button that checks the camera
+/// answers with it: who made it and how many presets it holds. Checking only reads.
+struct ONVIFLoginRow: View {
+    let camera: PTZCamera
+    @State private var user = ""
+    @State private var password = ""
+    @State private var saved = false
+    @State private var note: String?
+    @State private var checking = false
+
+    var body: some View {
+        HStack(spacing: T.s2) {
+            Text("ONVIF").font(.sans(12)).foregroundStyle(T.inkSubtle).frame(width: 52, alignment: .trailing)
+            TextField("User name", text: $user).textFieldStyle(CueFieldStyle()).frame(width: 140)
+            SecureField(saved ? "Saved (type to replace)" : "Password", text: $password).textFieldStyle(CueFieldStyle()).frame(width: 170)
+            Button("Save") {
+                let u = user.trimmingCharacters(in: .whitespaces)
+                guard !u.isEmpty else { note = "Enter the user name."; return }
+                if ONVIFLogin.save(camera.id, user: u, password: password) {
+                    password = ""; saved = true; note = "Saved in the Keychain."
+                } else {
+                    note = "The Keychain didn't accept it. Try again."
+                }
+            }
+            .buttonStyle(CueButton(kind: .primary))
+            if saved {
+                Button("Remove") { ONVIFLogin.clear(camera.id); saved = false; user = ""; password = ""; note = "Removed." }
+                    .buttonStyle(CueButton(kind: .danger))
+            }
+            Button(checking ? "Checking…" : "Check") { check() }
+                .buttonStyle(CueButton(kind: .secondary)).disabled(checking || camera.host.isEmpty)
+            Text(note ?? "The camera's ONVIF login").font(.sans(11)).foregroundStyle(T.inkSubtle).lineLimit(2)
+        }
+        .help("Kept in this Mac's Keychain, never in the config file, and Claude can't read it.")
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: ONVIFLogin.changed)) { n in
+            if n.object as? UUID == camera.id { refresh() }
+        }
+    }
+
+    private func refresh() {
+        saved = ONVIFLogin.isSaved(camera.id)
+        user = ONVIFLogin.savedUser(camera.id) ?? (saved ? user : "")
+    }
+
+    /// Reads who made the camera and its presets with the saved login. Moves nothing.
+    private func check() {
+        checking = true
+        note = nil
+        let host = camera.host, port = camera.port, id = camera.id
+        Task {
+            let c = ONVIFClient(host: host, port: port, credential: ONVIFLogin.load(id))
+            var text: String
+            do {
+                let info = try await c.connect()
+                let profiles = try await c.profiles()
+                if let p = profiles.first(where: { $0.ptzConfiguration != nil }) {
+                    let presets = try await c.presets(profile: p.token)
+                    text = "Answering: \(info.model.isEmpty ? "camera" : info.model) \(info.firmware), \(presets.count) presets."
+                } else {
+                    text = "Answering, but the camera offers no PTZ profile."
+                }
+            } catch {
+                text = "\(error)"
+            }
+            await MainActor.run { note = text; checking = false }
+        }
     }
 }
 

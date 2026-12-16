@@ -186,9 +186,8 @@ public actor ONVIFClient {
     /// man's switch: a camera that stops hearing from us stops by itself).
     public func continuousMove(profile: String, pan: Double, tilt: Double, zoom: Double, timeout: TimeInterval = 2) async throws {
         func v(_ x: Double) -> String { String(format: "%.3f", min(1, max(-1, x.isFinite ? x : 0))) }
-        var velocity = ""
-        if pan != 0 || tilt != 0 || zoom == 0 { velocity += "<tt:PanTilt x=\"\(v(pan))\" y=\"\(v(tilt))\"/>" }
-        if zoom != 0 { velocity += "<tt:Zoom x=\"\(v(zoom))\"/>" }
+        // Both axes every time: cameras differ on what an axis left out does.
+        let velocity = "<tt:PanTilt x=\"\(v(pan))\" y=\"\(v(tilt))\"/><tt:Zoom x=\"\(v(zoom))\"/>"
         let t = String(format: "PT%.1fS", max(0.5, min(30, timeout)))
         _ = try await call(.ptz, "<tptz:ContinuousMove><tptz:ProfileToken>\(ONVIFSOAP.escape(profile))</tptz:ProfileToken>"
             + "<tptz:Velocity>\(velocity)</tptz:Velocity><tptz:Timeout>\(t)</tptz:Timeout></tptz:ContinuousMove>")
@@ -236,6 +235,12 @@ public actor ONVIFClient {
 
     public func focusStop(videoSource: String) async throws {
         _ = try await call(.imaging, "<timg:Stop><timg:VideoSourceToken>\(ONVIFSOAP.escape(videoSource))</timg:VideoSourceToken></timg:Stop>")
+    }
+
+    /// Whether autofocus is on, if the camera says.
+    public func autoFocusIsOn(videoSource: String) async throws -> Bool? {
+        let r = try await call(.imaging, "<timg:GetImagingSettings><timg:VideoSourceToken>\(ONVIFSOAP.escape(videoSource))</timg:VideoSourceToken></timg:GetImagingSettings>")
+        return r.descendants("AutoFocusMode").first.map { $0.value.uppercased() == "AUTO" }
     }
 
     /// Turns autofocus on or off. Not kept over a restart of the camera (ForcePersistence false).
