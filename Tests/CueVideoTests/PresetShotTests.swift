@@ -21,3 +21,15 @@ final class PresetShotTests: XCTestCase {
         XCTAssertNil(ShotDeck.slot("pulpit"))
     }
 }
+
+/// #9: an ONVIF camera's preset numbers match the camera's own.
+final class ONVIFCountFromTests: XCTestCase {
+    func testSwitchingToONVIFCountsFromOne() {
+        var c = PTZCamera(); c.proto = .sonyUDP; c.firstPreset = 0
+        let o = c.switched(to: .onvif)
+        XCTAssertEqual(o.proto, .onvif)
+        XCTAssertEqual(o.port, VISCAProtocol.onvif.defaultPort)
+        XCTAssertEqual(o.firstPreset, 1)
+        XCTAssertEqual(c.switched(to: .rawTCP).firstPreset, 0, "other protocols keep their setting")
+    }
+}

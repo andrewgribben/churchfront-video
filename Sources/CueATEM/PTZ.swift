@@ -1586,3 +1586,16 @@ public final class PTZController: ObservableObject {
     /// does over HTTP, VISCA cameras by inquiry.
     public func canSaveShots(_ c: PTZCamera) -> Bool { !c.host.isEmpty }
 }
+
+extension PTZCamera {
+    /// The camera on another protocol, with that protocol's usual port. ONVIF cameras name
+    /// their presets, almost always from "1", so they count from 1 to keep CueVideo's numbers
+    /// the same as the camera's own.
+    public func switched(to p: VISCAProtocol) -> PTZCamera {
+        var c = self
+        c.proto = p
+        c.port = p.defaultPort
+        if p == .onvif { c.firstPreset = 1 }
+        return c
+    }
+}
