@@ -452,6 +452,11 @@ final class VISCALink: PTZLink {
     var onExposure: ((CameraExposure) -> Void)?
     var onControl: ((Bool) -> Void)?
     private var online = false { didSet { if online != oldValue { onState?(online) } } }
+    /// VISCA over UDP has no connection to lose, so a camera that's unplugged or stops answering
+    /// would stay "Answering" for good. When nothing else is going on it's asked for its power
+    /// state now and then; silence for `PTZController.udpSilence` seconds means not answering.
+    private var heard = Date.distantPast
+    private var liveness: DispatchSourceTimer?
     var onDriveTiming: ((DriveTiming) -> Void)?
     // Commands. Pan/tilt drives and zoom drives each have one slot: while one is on its way
     // to the socket, a newer one replaces any waiting (the latest speed is the only one that
@@ -539,15 +544,37 @@ final class VISCALink: PTZLink {
             // Reset the camera's sequence number, then ask for power so we know it answers.
             c.send(content: Data([0x02, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0x01]), completion: .contentProcessed { _ in })
             send([0x81, 0x09, 0x04, 0x00, 0xFF], inquiry: true)
+            watch(c)
         }
     }
 
-    func stop() { conn?.cancel(); conn = nil; online = false }
+    func stop() { liveness?.cancel(); liveness = nil; conn?.cancel(); conn = nil; online = false }
+
+    /// UDP only: asks for power when the link is idle, and calls the camera not answering
+    /// once it has been silent for `PTZController.udpSilence` seconds.
+    private func watch(_ c: NWConnection) {
+        liveness?.cancel()
+        heard = Date()
+        let limit = PTZController.udpSilence
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + limit / 3, repeating: limit / 3)
+        t.setEventHandler { [weak self] in
+            guard let self, c === self.conn else { return }
+            if Date().timeIntervalSince(self.heard) > limit { self.online = false }
+            // Only when nothing is waiting on the camera, so the question never gets between a
+            // command and its acknowledgement.
+            if self.unacked.isEmpty, self.inFlight.isEmpty, self.pending.isEmpty {
+                self.write([0x81, 0x09, 0x04, 0x00, 0xFF], inquiry: true) { _ in }
+            }
+        }
+        liveness = t
+        t.resume()
+    }
 
     private func receive(_ c: NWConnection) {
         let handler: (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void = { [weak self] data, _, done, err in
             guard let self, c === self.conn else { return }
-            if let data, !data.isEmpty { self.online = true; self.received(data) }
+            if let data, !data.isEmpty { self.heard = Date(); self.online = true; self.received(data) }
             // A TCP camera that reboots closes the stream (or errors) without the connection
             // ever leaving .ready, so reconnect here or every later command goes nowhere.
             if self.camera.proto == .rawTCP, err != nil || (done && (data?.isEmpty ?? true)) {
@@ -1225,6 +1252,8 @@ final class CanonLink: PTZLink {
 // MARK: - Controller
 
 public final class PTZController: ObservableObject {
+    /// Seconds of silence after which a VISCA over UDP camera counts as not answering. Tests shorten it.
+    public static var udpSilence: TimeInterval = 10
     @Published public var cameras: [PTZCamera] = [] { didSet { save(); if links(differ: oldValue) { restart() } } }
     /// The camera the joystick, zoom and arrow keys drive. When it changes while the old
     /// camera is being moved by hand (Next was cut to Live with the joystick still held),

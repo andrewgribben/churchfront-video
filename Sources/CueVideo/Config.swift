@@ -235,10 +235,20 @@ final class ConfigStore: ObservableObject {
         }
         apply()
         // Cameras edited in the app go back to the file.
-        booth.ptz.$cameras.dropFirst().receive(on: RunLoop.main).sink { [weak self] cams in
-            self?.update { $0.cameras = cams }
-        }.store(in: &bag)
+        Self.followCameras(booth.ptz) { [weak self] cams in self?.update { $0.cameras = cams } }.store(in: &bag)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.poll() }
+    }
+
+    /// Calls `save` with the cameras each time they're edited in the app, on the main run loop.
+    /// One click or keystroke can change the cameras more than once (the protocol menu sets the
+    /// protocol, then the port), and each change arrives here a moment later. Only the newest is
+    /// saved: saving an older one made `apply()` put it back on the cameras, which sent it here
+    /// again, and the app flipped between the two for good, restarting every camera link each time.
+    static func followCameras(_ ptz: PTZController, save: @escaping ([PTZCamera]) -> Void) -> AnyCancellable {
+        ptz.$cameras.dropFirst().receive(on: RunLoop.main).sink { [weak ptz] cams in
+            guard let ptz, cams == ptz.cameras else { return }
+            save(cams)
+        }
     }
 
     /// Change the setup from the app. Writes the file and applies what changed.

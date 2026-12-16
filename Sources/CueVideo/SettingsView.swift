@@ -374,7 +374,8 @@ struct CameraRow: View {
             TextField("IP address", text: $camera.host).textFieldStyle(CueFieldStyle()).frame(width: 140)
             MenuField(text: camera.proto.label, width: 170) {
                 ForEach(VISCAProtocol.allCases) { p in
-                    Button(p.label) { camera.proto = p; camera.port = p.defaultPort }
+                    // One change, not two: protocol and port together.
+                    Button(p.label) { var c = camera; c.proto = p; c.port = p.defaultPort; camera = c }
                 }
             }
             TextField("Port", value: $camera.port, format: .number.grouping(.never)).textFieldStyle(CueFieldStyle()).frame(width: 64)
